@@ -465,6 +465,7 @@ export default function App() {
     const npcLoader = new GLTFLoader();
     let npcModel: THREE.Object3D | null = null;
     const npcRestPose: { bone: THREE.Bone; quaternion: THREE.Quaternion }[] = [];
+    let npcLookYaw = 0;
     npcLoader.load('/Ghost_Lady.gltf', (gltf) => {
       npcModel = gltf.scene;
       npcModel.scale.setScalar(1);
@@ -913,20 +914,38 @@ export default function App() {
         }
       }
 
-      // Gentle idle: breathing sway plus small head/arm motion while preserving the rig's bind pose.
+      // Idle pose and player-aware head tracking. The model uses Mixamo's named shoulder/arm rig.
       if (npcModel) {
         const t = elapsedTime;
+        const toPlayerX = player.position.x - npcHome.position.x;
+        const toPlayerZ = player.position.z - npcHome.position.z;
+        let wantedYaw = Math.atan2(toPlayerX, toPlayerZ) - npcHome.rotation.y;
+        wantedYaw = Math.atan2(Math.sin(wantedYaw), Math.cos(wantedYaw));
+        // Limit the head's total tracking arc to 180 degrees (90 degrees either side).
+        wantedYaw = THREE.MathUtils.clamp(wantedYaw, -Math.PI / 2, Math.PI / 2);
+        npcLookYaw += (wantedYaw - npcLookYaw) * 0.085;
+
+        const worldForwardAxis = new THREE.Vector3(0, 0, 1);
+        const shoulderAxis = new THREE.Vector3(0, 0, 1);
         npcRestPose.forEach(({ bone, quaternion }) => {
           const name = bone.name.toLowerCase();
           bone.quaternion.copy(quaternion);
-          if (name.includes('spine') || name.includes('chest')) bone.rotation.z += Math.sin(t * 1.15) * 0.018;
-          if (name.includes('head') || name.includes('neck')) bone.rotation.y += Math.sin(t * 0.55) * 0.07;
-          // Lower upper arms from the imported T-pose into a relaxed resting pose.
-          if (name.includes('upperarm') || name.includes('upper_arm') || name.includes('leftarm') || name.includes('rightarm')) {
-            const isLeft = name.includes('left') || (!name.includes('right') && bone.position.x > 0);
-            bone.rotation.z += (isLeft ? -0.62 : 0.62) + Math.sin(t * 0.8) * 0.018;
+          if (name.includes('spine') || name.includes('chest')) {
+            bone.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.sin(t * 1.15) * 0.012));
           }
-          if (name.includes('lowerarm') || name.includes('forearm')) bone.rotation.z += Math.sin(t * 0.7) * 0.012;
+          // Rotate the actual Mixamo shoulder joints around the character's forward axis.
+          // Opposite signs lower the left and right arms symmetrically instead of sweeping them behind her.
+          if (name.includes('leftshoulder')) {
+            bone.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(shoulderAxis, -1.05));
+          } else if (name.includes('rightshoulder')) {
+            bone.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(shoulderAxis, 1.05));
+          }
+          // Share the look angle between neck and head for a softer, more natural turn.
+          if (name.includes('neck')) {
+            bone.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(worldForwardAxis, npcLookYaw * 0.32));
+          } else if (name.includes('head')) {
+            bone.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(worldForwardAxis, npcLookYaw * 0.68 + Math.sin(t * 0.55) * 0.025));
+          }
         });
         npcHome.position.y = getTerrainHeight(-12, -37) + Math.sin(t * 1.7) * 0.012;
       }
