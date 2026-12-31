@@ -120,13 +120,21 @@ const soundManager = new SoundManager();
 
 // Terrain height function matching procedural plane geometry
 function getTerrainHeight(vx: number, vz: number): number {
-  // Keep the starting clearing and the medieval village building pad level.
-  const startClearing = Math.hypot(vx, vz) <= 15;
-  const villagePad = Math.hypot(vx, vz + 42) <= 31;
-  if (startClearing || villagePad) return 0;
+  // Broad, overlapping hill shapes create a readable fantasy landscape without sharp spikes.
+  const rolling = Math.sin(vx * 0.027 + Math.sin(vz * 0.018) * 1.4) * 4.2
+    + Math.cos(vz * 0.031 - vx * 0.012) * 3.1
+    + Math.sin((vx + vz) * 0.019) * 2.2;
+  const ridge = Math.max(0, Math.sin(vx * 0.018 + vz * 0.011)) * 2.8;
+  const rawHeight = rolling + ridge;
 
-  const dist = Math.sqrt(vx * vx + vz * vz);
-  return Math.sin(vx * 0.05) * Math.cos(vz * 0.05) * 2.5 + Math.sin(dist * 0.02) * 1.5;
+  // Blend gently into level ground around the spawn clearing and village square.
+  const smoothStep = (a: number, b: number, value: number) => {
+    const t = Math.max(0, Math.min(1, (value - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  const startBlend = smoothStep(11, 23, Math.hypot(vx, vz));
+  const villageBlend = smoothStep(25, 39, Math.hypot(vx, vz + 46));
+  return rawHeight * Math.min(startBlend, villageBlend);
 }
 
 export default function App() {
@@ -284,7 +292,7 @@ export default function App() {
       metalness: 0.05,
     });
 
-    const groundGeo = new THREE.PlaneGeometry(300, 300, 64, 64);
+    const groundGeo = new THREE.PlaneGeometry(300, 300, 144, 144);
     const posAttribute = groundGeo.attributes.position;
     for (let i = 0; i < posAttribute.count; i++) {
       const vx = posAttribute.getX(i);
@@ -322,8 +330,12 @@ export default function App() {
       const dx = b.x - a.x, dz = b.z - a.z;
       const length = Math.hypot(dx, dz);
       const segment = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.12, length + 0.25), roadMat);
-      segment.position.set((a.x + b.x) / 2, getTerrainHeight((a.x + b.x) / 2, (a.z + b.z) / 2) + 0.08, (a.z + b.z) / 2);
+      const heightA = getTerrainHeight(a.x, a.z);
+      const heightB = getTerrainHeight(b.x, b.z);
+      segment.position.set((a.x + b.x) / 2, (heightA + heightB) / 2 + 0.08, (a.z + b.z) / 2);
+      segment.rotation.order = 'YXZ';
       segment.rotation.y = Math.atan2(dx, dz);
+      segment.rotation.x = -Math.atan2(heightB - heightA, length);
       segment.receiveShadow = true;
       scene.add(segment);
     }
@@ -345,14 +357,28 @@ export default function App() {
       crossBeam.position.set(0, wallHeight * 0.68, depth / 2 + 0.05);
       house.add(crossBeam);
 
-      const roofHalf = new THREE.Mesh(new THREE.BoxGeometry(width * 0.58, 0.22 * scale, depth + 1.1 * scale), roofMat);
-      roofHalf.position.set(-width * 0.25, wallHeight + 0.82 * scale, 0);
-      roofHalf.rotation.z = -0.58;
-      roofHalf.castShadow = true; house.add(roofHalf);
-      const roofOther = roofHalf.clone();
-      roofOther.position.x = width * 0.25;
-      roofOther.rotation.z = 0.58;
-      house.add(roofOther);
+      // Two clean pitched roof planes meet at a central ridge (no oversized box slabs).
+      const roofHalfWidth = width * 0.5 + 0.42 * scale;
+      const roofDepth = depth * 0.5 + 0.48 * scale;
+      const ridgeY = wallHeight + 1.55 * scale;
+      const eaveY = wallHeight - 0.06 * scale;
+      const makeRoofPlane = (leftSide: boolean) => {
+        const xEdge = leftSide ? -roofHalfWidth : roofHalfWidth;
+        const geometry = new THREE.BufferGeometry();
+        const vertices = leftSide
+          ? [xEdge, eaveY, -roofDepth, 0, ridgeY, -roofDepth, 0, ridgeY, roofDepth, xEdge, eaveY, roofDepth]
+          : [0, ridgeY, -roofDepth, xEdge, eaveY, -roofDepth, xEdge, eaveY, roofDepth, 0, ridgeY, roofDepth];
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+        geometry.setIndex([0, 1, 2, 0, 2, 3]);
+        geometry.computeVertexNormals();
+        const roof = new THREE.Mesh(geometry, roofMat);
+        roof.material.side = THREE.DoubleSide;
+        roof.castShadow = true;
+        roof.receiveShadow = true;
+        house.add(roof);
+      };
+      makeRoofPlane(true);
+      makeRoofPlane(false);
 
       const door = new THREE.Mesh(new THREE.BoxGeometry(0.95 * scale, 1.8 * scale, 0.12), timberMat);
       door.position.set(0, 0.9 * scale, depth / 2 + 0.08);
@@ -743,15 +769,11 @@ export default function App() {
       let isInsideJoystick = false;
       if (joystickAreaRef.current) {
         const rect = joystickAreaRef.current.getBoundingClientRect();
-        const pad = 35;
-        if (
-          touch.clientX >= rect.left - pad &&
-          touch.clientX <= rect.right + pad &&
-          touch.clientY >= rect.top - pad &&
-          touch.clientY <= rect.bottom + pad
-        ) {
-          isInsideJoystick = true;
-        }
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        // A movement touch must begin inside the visible circular base, never in an outside dead zone.
+        const radius = Math.min(rect.width, rect.height) * 0.46;
+        isInsideJoystick = Math.hypot(touch.clientX - centerX, touch.clientY - centerY) <= radius;
       }
 
       const type = (isInsideJoystick && !Array.from(activeTouchesRef.current.values()).some(t => t.type === 'move')) ? 'move' : 'look';
@@ -780,7 +802,7 @@ export default function App() {
         const totalDx = touch.clientX - tData.startX;
         const totalDy = touch.clientY - tData.startY;
         const dist = Math.sqrt(totalDx * totalDx + totalDy * totalDy);
-        const maxDist = 45;
+        const maxDist = 42;
         const clampedX = dist > maxDist ? (totalDx / dist) * maxDist : totalDx;
         const clampedY = dist > maxDist ? (totalDy / dist) * maxDist : totalDy;
 
@@ -940,7 +962,7 @@ export default function App() {
             <div className="relative w-full h-full rounded-full flex items-center justify-center">
               <div
                 id="move-joystick-thumb"
-                className="w-12 h-12 rounded-full bg-emerald-500/80 border border-emerald-300 shadow pointer-events-none transform transition-transform"
+                className="w-12 h-12 rounded-full bg-emerald-500/80 border border-emerald-300 shadow pointer-events-none transform"
                 style={{ transform: 'translate(0px, 0px)' }}
               />
             </div>
