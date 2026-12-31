@@ -248,25 +248,42 @@ export default function App() {
     pmremGenerator.dispose();
 
     // --- Lighting ---
-    const ambientLight = new THREE.AmbientLight(0xddeeff, 0.7);
+    const ambientLight = new THREE.AmbientLight(0xddeeff, 0.48);
     scene.add(ambientLight);
 
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x445533, 0.6);
+    const hemiLight = new THREE.HemisphereLight(0xd8edff, 0x596044, 0.82);
     hemiLight.position.set(0, 50, 0);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xfffaed, 1.3);
-    dirLight.position.set(40, 60, 30);
+    const dirLight = new THREE.DirectionalLight(0xffe7c2, 2.0);
+    dirLight.position.set(-35, 55, 24);
     dirLight.castShadow = true;
-    dirLight.shadow.mapSize.width = 2048;
-    dirLight.shadow.mapSize.height = 2048;
-    const d = 60;
+    dirLight.shadow.mapSize.width = 1536;
+    dirLight.shadow.mapSize.height = 1536;
+    const d = 82;
     dirLight.shadow.camera.left = -d;
     dirLight.shadow.camera.right = d;
     dirLight.shadow.camera.top = d;
     dirLight.shadow.camera.bottom = -d;
-    dirLight.shadow.bias = -0.0005;
+    dirLight.shadow.camera.near = 1;
+    dirLight.shadow.camera.far = 180;
+    dirLight.shadow.bias = -0.00025;
+    dirLight.shadow.normalBias = 0.035;
+    dirLight.shadow.radius = 4;
     scene.add(dirLight);
+
+    // Lightweight fake volumetric sunbeams: transparent tapered shafts, mobile-friendly.
+    const sunBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xffe8bd, transparent: true, opacity: 0.055,
+      depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
+    });
+    for (let i = 0; i < 3; i++) {
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.5 + i * 0.35, 4.2 + i * 0.8, 34, 8, 1, true), sunBeamMat);
+      beam.position.set(-24 + i * 12, 18, -34 - i * 5);
+      beam.rotation.z = 0.38;
+      beam.rotation.x = -0.18;
+      scene.add(beam);
+    }
 
     // --- Procedural PBR Textures & Materials ---
     const canvas = document.createElement('canvas');
@@ -308,11 +325,17 @@ export default function App() {
     scene.add(ground);
 
     // --- Medieval Village: level building pad, curved road and landmarks ---
-    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9a8d78, roughness: 0.92 });
-    const darkStoneMat = new THREE.MeshStandardMaterial({ color: 0x514b43, roughness: 0.95 });
-    const timberMat = new THREE.MeshStandardMaterial({ color: 0x57351f, roughness: 0.88 });
-    const plasterMat = new THREE.MeshStandardMaterial({ color: 0xd8c49b, roughness: 0.95 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x873f32, roughness: 0.9 });
+    // PBR-friendly medieval material palette with varied albedo and roughness.
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x938a78, roughness: 0.94, metalness: 0.015 });
+    const darkStoneMat = new THREE.MeshStandardMaterial({ color: 0x514b43, roughness: 0.96 });
+    const timberMat = new THREE.MeshStandardMaterial({ color: 0x57351f, roughness: 0.82, metalness: 0.01 });
+    const plasterMat = new THREE.MeshStandardMaterial({ color: 0xd8c49b, roughness: 0.91 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x873f32, roughness: 0.78, metalness: 0.025 });
+    const roofMaterials = [roofMat,
+      new THREE.MeshStandardMaterial({ color: 0x596b58, roughness: 0.82 }),
+      new THREE.MeshStandardMaterial({ color: 0x66504a, roughness: 0.86 }),
+      new THREE.MeshStandardMaterial({ color: 0xa45d3e, roughness: 0.8 })
+    ];
     const roadMat = new THREE.MeshStandardMaterial({ color: 0x8a7658, roughness: 1 });
 
     // A continuous, gently winding dirt road connects the starting clearing to town.
@@ -340,7 +363,7 @@ export default function App() {
       scene.add(segment);
     }
 
-    const createHouse = (x: number, z: number, rotation: number, scale = 1) => {
+    const createHouse = (x: number, z: number, rotation: number, scale = 1, style = 0) => {
       const house = new THREE.Group();
       const width = 5.2 * scale, depth = 4.4 * scale, wallHeight = 3.2 * scale;
       const walls = new THREE.Mesh(new THREE.BoxGeometry(width, wallHeight, depth), plasterMat);
@@ -371,7 +394,7 @@ export default function App() {
         geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
         geometry.setIndex([0, 1, 2, 0, 2, 3]);
         geometry.computeVertexNormals();
-        const roof = new THREE.Mesh(geometry, roofMat);
+        const roof = new THREE.Mesh(geometry, roofMaterials[style % roofMaterials.length]);
         roof.material.side = THREE.DoubleSide;
         roof.castShadow = true;
         roof.receiveShadow = true;
@@ -394,12 +417,12 @@ export default function App() {
       scene.add(house);
     };
 
-    createHouse(-12, -37, 0, 1.05);
-    createHouse(12, -37, Math.PI, 1.08);
-    createHouse(-13, -52, 0.12, 0.9);
-    createHouse(13, -52, -0.12, 0.92);
-    createHouse(-4, -62, Math.PI / 2, 0.82);
-    createHouse(5, -62, -Math.PI / 2, 0.82);
+    createHouse(-12, -37, 0, 1.05, 0);
+    createHouse(12, -37, Math.PI, 1.08, 1);
+    createHouse(-13, -52, 0.12, 0.9, 2);
+    createHouse(13, -52, -0.12, 0.92, 3);
+    createHouse(-4, -62, Math.PI / 2, 0.82, 1);
+    createHouse(5, -62, -Math.PI / 2, 0.82, 2);
 
     // Village well in the central square.
     const well = new THREE.Group();
@@ -432,20 +455,48 @@ export default function App() {
     castle.position.set(0, getTerrainHeight(0, -105), -105);
     scene.add(castle);
 
-    // --- Water Pond ---
-    const waterGeo = new THREE.CircleGeometry(18, 32);
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x2288bb,
-      roughness: 0.1,
-      metalness: 0.2,
-      transparent: true,
-      opacity: 0.85,
+    // --- Remote woodland pond: moved away from the village and reduced in scale ---
+    const pondX = 66, pondZ = -78, pondRadius = 9;
+    const pondBedY = getTerrainHeight(pondX, pondZ) - 0.48;
+    const pondBed = new THREE.Mesh(
+      new THREE.CircleGeometry(pondRadius + 1.5, 40),
+      new THREE.MeshStandardMaterial({ color: 0x655d43, roughness: 1 })
+    );
+    pondBed.rotation.x = -Math.PI / 2;
+    pondBed.position.set(pondX, pondBedY, pondZ);
+    pondBed.receiveShadow = true;
+    scene.add(pondBed);
+
+    const waterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x397f91, roughness: 0.22, metalness: 0.05,
+      clearcoat: 0.8, clearcoatRoughness: 0.16,
+      transparent: true, opacity: 0.88
     });
-    const water = new THREE.Mesh(waterGeo, waterMat);
+    const water = new THREE.Mesh(new THREE.CircleGeometry(pondRadius, 48), waterMat);
     water.rotation.x = -Math.PI / 2;
-    water.position.set(30, getTerrainHeight(30, -30) + 0.05, -30);
+    water.position.set(pondX, getTerrainHeight(pondX, pondZ) - 0.12, pondZ);
     water.receiveShadow = true;
     scene.add(water);
+
+    const shoreline = new THREE.Mesh(
+      new THREE.TorusGeometry(pondRadius + 0.35, 0.55, 5, 48),
+      new THREE.MeshStandardMaterial({ color: 0x7c7655, roughness: 1 })
+    );
+    shoreline.rotation.x = -Math.PI / 2;
+    shoreline.position.set(pondX, getTerrainHeight(pondX, pondZ) - 0.02, pondZ);
+    scene.add(shoreline);
+
+    // Reeds and small stones make the water read as a natural woodland feature.
+    const reedMat = new THREE.MeshStandardMaterial({ color: 0x788044, roughness: 0.95 });
+    for (let i = 0; i < 18; i++) {
+      const angle = (i / 18) * Math.PI * 2;
+      const x = pondX + Math.cos(angle) * (pondRadius + 0.8);
+      const z = pondZ + Math.sin(angle) * (pondRadius + 0.8);
+      const reed = new THREE.Mesh(new THREE.ConeGeometry(0.12, 1.15, 5), reedMat);
+      reed.position.set(x, getTerrainHeight(x, z) + 0.52, z);
+      reed.rotation.z = (Math.random() - 0.5) * 0.28;
+      scene.add(reed);
+    }
 
     // --- Trees ---
     const createTree = (x: number, z: number) => {
