@@ -914,37 +914,46 @@ export default function App() {
         }
       }
 
-      // Idle pose and player-aware head tracking. The model uses Mixamo's named shoulder/arm rig.
+      // Keep the imported arm rig in its authored rest pose. The previous shoulder
+      // offsets twisted the clavicles out of alignment and made the arms disappear.
+      // Head tracking is applied around the character's true vertical axis in each
+      // bone parent's coordinate space (not the head bone's tilted local forward axis).
       if (npcModel) {
         const t = elapsedTime;
         const toPlayerX = player.position.x - npcHome.position.x;
         const toPlayerZ = player.position.z - npcHome.position.z;
         let wantedYaw = Math.atan2(toPlayerX, toPlayerZ) - npcHome.rotation.y;
         wantedYaw = Math.atan2(Math.sin(wantedYaw), Math.cos(wantedYaw));
-        // Limit the head's total tracking arc to 180 degrees (90 degrees either side).
         wantedYaw = THREE.MathUtils.clamp(wantedYaw, -Math.PI / 2, Math.PI / 2);
         npcLookYaw += (wantedYaw - npcLookYaw) * 0.085;
 
-        const worldForwardAxis = new THREE.Vector3(0, 0, 1);
-        const shoulderAxis = new THREE.Vector3(0, 0, 1);
+        npcHome.updateMatrixWorld(true);
+        const parentWorldQ = new THREE.Quaternion();
+        const parentWorldInverse = new THREE.Quaternion();
+        const verticalAxisInParent = new THREE.Vector3();
         npcRestPose.forEach(({ bone, quaternion }) => {
           const name = bone.name.toLowerCase();
           bone.quaternion.copy(quaternion);
+
           if (name.includes('spine') || name.includes('chest')) {
-            bone.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.sin(t * 1.15) * 0.012));
+            bone.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(
+              new THREE.Vector3(0, 0, 1), Math.sin(t * 1.15) * 0.008
+            ));
           }
-          // Rotate the actual Mixamo shoulder joints around the character's forward axis.
-          // Opposite signs lower the left and right arms symmetrically instead of sweeping them behind her.
-          if (name.includes('leftshoulder')) {
-            bone.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(shoulderAxis, -1.05));
-          } else if (name.includes('rightshoulder')) {
-            bone.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(shoulderAxis, 1.05));
-          }
-          // Share the look angle between neck and head for a softer, more natural turn.
-          if (name.includes('neck')) {
-            bone.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(worldForwardAxis, npcLookYaw * 0.32));
-          } else if (name.includes('head')) {
-            bone.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(worldForwardAxis, npcLookYaw * 0.68 + Math.sin(t * 0.55) * 0.025));
+
+          // Apply yaw only to the neck and head, using world-up converted into
+          // the current parent space so the turn stays horizontal.
+          if (name.includes('neck') || name.includes('head')) {
+            bone.parent?.updateWorldMatrix(true, false);
+            bone.parent?.getWorldQuaternion(parentWorldQ);
+            parentWorldInverse.copy(parentWorldQ).invert();
+            verticalAxisInParent.set(0, 1, 0).applyQuaternion(parentWorldInverse).normalize();
+            const share = name.includes('neck') ? 0.38 : 0.62;
+            const idleNod = name.includes('head') ? Math.sin(t * 0.55) * 0.012 : 0;
+            bone.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(
+              verticalAxisInParent, npcLookYaw * share + idleNod
+            ));
+            bone.updateMatrixWorld(true);
           }
         });
         npcHome.position.y = getTerrainHeight(-12, -37) + Math.sin(t * 1.7) * 0.012;
