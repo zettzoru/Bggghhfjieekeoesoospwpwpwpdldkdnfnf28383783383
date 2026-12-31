@@ -1,0 +1,876 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { 
+  Gamepad2, Shield, Sword, Zap, Volume2, VolumeX, Play, RotateCcw, 
+  HelpCircle, Award, Compass, Heart, Sparkles, ChevronUp 
+} from 'lucide-react';
+
+// --- Procedural Audio Manager (Web Audio API) ---
+class SoundManager {
+  private ctx: AudioContext | null = null;
+  public muted: boolean = false;
+
+  private init() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume();
+    }
+  }
+
+  playJump() {
+    if (this.muted) return;
+    this.init();
+    if (!this.ctx) return;
+    
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(150, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(450, this.ctx.currentTime + 0.15);
+    
+    gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.15);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.15);
+  }
+
+  playAttack() {
+    if (this.muted) return;
+    this.init();
+    if (!this.ctx) return;
+
+    const bufferSize = this.ctx.sampleRate * 0.12;
+    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const output = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      output[i] = Math.random() * 2 - 1;
+    }
+
+    const whiteNoise = this.ctx.createBufferSource();
+    whiteNoise.buffer = buffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1200, this.ctx.currentTime);
+    filter.frequency.exponentialRampToValueAtTime(300, this.ctx.currentTime + 0.12);
+    filter.Q.value = 3;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.12);
+
+    whiteNoise.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+
+    whiteNoise.start();
+    whiteNoise.stop(this.ctx.currentTime + 0.12);
+  }
+
+  playInteract() {
+    if (this.muted) return;
+    this.init();
+    if (!this.ctx) return;
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(440, this.ctx.currentTime);
+    osc.frequency.setValueAtTime(660, this.ctx.currentTime + 0.08);
+    osc.frequency.setValueAtTime(880, this.ctx.currentTime + 0.16);
+
+    gain.gain.setValueAtTime(0.25, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.3);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.3);
+  }
+
+  playHit() {
+    if (this.muted) return;
+    this.init();
+    if (!this.ctx) return;
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(120, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(40, this.ctx.currentTime + 0.2);
+
+    gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.2);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.2);
+  }
+}
+
+const soundManager = new SoundManager();
+
+// Terrain height function matching procedural plane geometry
+function getTerrainHeight(vx: number, vz: number): number {
+  const dist = Math.sqrt(vx * vx + vz * vz);
+  if (dist > 15) {
+    return Math.sin(vx * 0.05) * Math.cos(vz * 0.05) * 2.5 + Math.sin(dist * 0.02) * 1.5;
+  }
+  return 0;
+}
+
+export default function App() {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const joystickAreaRef = useRef<HTMLDivElement>(null);
+  const [gameState, setGameState] = useState<'title' | 'playing'>('title');
+  const [score, setScore] = useState(0);
+  const [health, setHealth] = useState(100);
+  const [muted, setMuted] = useState(false);
+  const [questText, setQuestText] = useState('Explore the greenland & collect crystals!');
+  const [interactionPrompt, setInteractionPrompt] = useState<string | null>(null);
+
+  const inputRef = useRef({
+    moveX: 0,
+    moveY: 0,
+    lookDeltaX: 0,
+    lookDeltaY: 0,
+    keys: { w: false, a: false, s: false, d: false, space: false, j: false, e: false }
+  });
+
+  const gameRef = useRef<{
+    renderer?: THREE.WebGLRenderer;
+    scene?: THREE.Scene;
+    camera?: THREE.PerspectiveCamera;
+    player?: THREE.Group;
+    playerVelocity?: THREE.Vector3;
+    playerAngleY?: number;
+    playerAngleX?: number;
+    crystals?: { mesh: THREE.Group; id: number; collected: boolean }[];
+    enemies?: { mesh: THREE.Group; velocity: THREE.Vector3; patrolTimer: number }[];
+    chests?: { mesh: THREE.Group; opened: boolean; reward: string }[];
+    swordMesh?: THREE.Group;
+    attackAnimTimer?: number;
+  }>({});
+
+  // Action handlers available across component
+  const handleAttack = () => {
+    soundManager.playAttack();
+    if (gameRef.current.attackAnimTimer !== undefined) {
+      gameRef.current.attackAnimTimer = 15;
+    }
+    const enemies = gameRef.current.enemies || [];
+    const player = gameRef.current.player;
+    if (player) {
+      enemies.forEach((enemy) => {
+        if (player.position.distanceTo(enemy.mesh.position) < 3.5) {
+          soundManager.playHit();
+          enemy.mesh.position.addScaledVector(player.position.clone().sub(enemy.mesh.position).normalize(), -3);
+          setScore((s) => s + 25);
+          setQuestText('Slime defeated! (+25 pts)');
+          setTimeout(() => setQuestText('Explore the greenland & collect crystals!'), 2500);
+        }
+      });
+    }
+  };
+
+  const handleJump = () => {
+    const vel = gameRef.current.playerVelocity;
+    const player = gameRef.current.player;
+    if (vel && player) {
+      const floorY = getTerrainHeight(player.position.x, player.position.z);
+      if (player.position.y <= floorY + 0.05) {
+        vel.y = 0.28;
+        soundManager.playJump();
+      }
+    }
+  };
+
+  const handleInteract = () => {
+    soundManager.playInteract();
+    const chests = gameRef.current.chests || [];
+    const player = gameRef.current.player;
+    if (player) {
+      chests.forEach((chest) => {
+        if (!chest.opened && player.position.distanceTo(chest.mesh.position) < 3.5) {
+          chest.opened = true;
+          chest.mesh.rotation.y += 0.8;
+          setScore((s) => s + 50);
+          setQuestText(`Opened Chest! Found ${chest.reward}`);
+          setTimeout(() => setQuestText('Explore the greenland & collect crystals!'), 3000);
+        }
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (gameState !== 'playing') return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    // --- Three.js Scene Setup ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87ceeb);
+    scene.fog = new THREE.FogExp2(0x87ceeb, 0.012);
+
+    const camera = new THREE.PerspectiveCamera(75, container.clientWidth / container.clientHeight, 0.1, 1000);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    container.replaceChildren(renderer.domElement);
+
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmremGenerator.dispose();
+
+    // --- Lighting ---
+    const ambientLight = new THREE.AmbientLight(0xddeeff, 0.7);
+    scene.add(ambientLight);
+
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x445533, 0.6);
+    hemiLight.position.set(0, 50, 0);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xfffaed, 1.3);
+    dirLight.position.set(40, 60, 30);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    const d = 60;
+    dirLight.shadow.camera.left = -d;
+    dirLight.shadow.camera.right = d;
+    dirLight.shadow.camera.top = d;
+    dirLight.shadow.camera.bottom = -d;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+
+    // --- Procedural PBR Textures & Materials ---
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#4a8532';
+    ctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 4000; i++) {
+      ctx.fillStyle = Math.random() > 0.5 ? '#3b6e27' : '#5ba03c';
+      ctx.fillRect(Math.random() * 512, Math.random() * 512, 3, 3);
+    }
+    const grassTexture = new THREE.CanvasTexture(canvas);
+    grassTexture.wrapS = THREE.RepeatWrapping;
+    grassTexture.wrapT = THREE.RepeatWrapping;
+    grassTexture.repeat.set(40, 40);
+    grassTexture.colorSpace = THREE.SRGBColorSpace;
+    grassTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: grassTexture,
+      roughness: 0.85,
+      metalness: 0.05,
+    });
+
+    const groundGeo = new THREE.PlaneGeometry(300, 300, 64, 64);
+    const posAttribute = groundGeo.attributes.position;
+    for (let i = 0; i < posAttribute.count; i++) {
+      const vx = posAttribute.getX(i);
+      const vy = posAttribute.getY(i);
+      const z = getTerrainHeight(vx, vy);
+      posAttribute.setZ(i, z);
+    }
+    groundGeo.computeVertexNormals();
+
+    const ground = new THREE.Mesh(groundGeo, groundMat);
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    // --- Water Pond ---
+    const waterGeo = new THREE.CircleGeometry(18, 32);
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: 0x2288bb,
+      roughness: 0.1,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const water = new THREE.Mesh(waterGeo, waterMat);
+    water.rotation.x = -Math.PI / 2;
+    water.position.set(30, getTerrainHeight(30, -30) + 0.05, -30);
+    water.receiveShadow = true;
+    scene.add(water);
+
+    // --- Trees ---
+    const createTree = (x: number, z: number) => {
+      const treeGroup = new THREE.Group();
+      const trunkGeo = new THREE.CylinderGeometry(0.5, 0.8, 4, 8);
+      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6e4726, roughness: 0.9 });
+      const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+      trunk.position.y = 2;
+      trunk.castShadow = true;
+      treeGroup.add(trunk);
+
+      const foliageMat = new THREE.MeshStandardMaterial({ color: 0x2e6b28, roughness: 0.7 });
+      const foliageMat2 = new THREE.MeshStandardMaterial({ color: 0x388231, roughness: 0.7 });
+      
+      const cone1 = new THREE.Mesh(new THREE.ConeGeometry(3, 3.5, 7), foliageMat);
+      cone1.position.y = 4.5;
+      cone1.castShadow = true;
+      treeGroup.add(cone1);
+
+      const cone2 = new THREE.Mesh(new THREE.ConeGeometry(2.3, 3, 7), foliageMat2);
+      cone2.position.y = 6.5;
+      cone2.castShadow = true;
+      treeGroup.add(cone2);
+
+      const terrainY = getTerrainHeight(x, z);
+      treeGroup.position.set(x, terrainY, z);
+      const scale = 0.8 + Math.random() * 0.5;
+      treeGroup.scale.set(scale, scale, scale);
+      scene.add(treeGroup);
+    };
+
+    for (let i = 0; i < 45; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 25 + Math.random() * 110;
+      createTree(Math.cos(angle) * radius, Math.sin(angle) * radius);
+    }
+
+    // --- Player & Camera Setup ---
+    const player = new THREE.Group();
+    player.position.set(0, getTerrainHeight(0, 0), 0);
+    scene.add(player);
+
+    const swordGroup = new THREE.Group();
+    const hiltGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.3, 6);
+    const hiltMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.5 });
+    const hilt = new THREE.Mesh(hiltGeo, hiltMat);
+    swordGroup.add(hilt);
+
+    const bladeGeo = new THREE.BoxGeometry(0.08, 0.9, 0.03);
+    const bladeMat = new THREE.MeshStandardMaterial({ color: 0xf3f4f6, roughness: 0.1, metalness: 0.95 });
+    const blade = new THREE.Mesh(bladeGeo, bladeMat);
+    blade.position.y = 0.6;
+    swordGroup.add(blade);
+
+    swordGroup.position.set(0.4, -0.3, -0.6);
+    swordGroup.rotation.x = Math.PI / 4;
+    camera.add(swordGroup);
+    scene.add(camera);
+
+    // --- Collectibles ---
+    const crystals: { mesh: THREE.Group; id: number; collected: boolean }[] = [];
+    const crystalGeo = new THREE.OctahedronGeometry(0.5);
+    const crystalMat = new THREE.MeshStandardMaterial({
+      color: 0xa855f7,
+      emissive: 0x9333ea,
+      emissiveIntensity: 0.8,
+      roughness: 0.1,
+      metalness: 0.5,
+    });
+
+    for (let i = 0; i < 12; i++) {
+      const cGroup = new THREE.Group();
+      const mesh = new THREE.Mesh(crystalGeo, crystalMat);
+      mesh.castShadow = true;
+      cGroup.add(mesh);
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 8 + Math.random() * 45;
+      const cx = Math.cos(angle) * dist;
+      const cz = Math.sin(angle) * dist;
+      cGroup.position.set(cx, getTerrainHeight(cx, cz) + 0.6, cz);
+      scene.add(cGroup);
+      crystals.push({ mesh: cGroup, id: i, collected: false });
+    }
+
+    // --- Chests ---
+    const chests: { mesh: THREE.Group; opened: boolean; reward: string }[] = [];
+    const chestPositions = [
+      { x: 12, z: 10, reward: 'Legendary Ruby (+50 Score)' },
+      { x: -15, z: -14, reward: 'Golden Chalice (+30 Score)' },
+      { x: 5, z: -25, reward: 'Magic Potion (Full Health)' }
+    ];
+
+    chestPositions.forEach((cp) => {
+      const chestGroup = new THREE.Group();
+      const boxGeo = new THREE.BoxGeometry(1.2, 0.8, 0.8);
+      const boxMat = new THREE.MeshStandardMaterial({ color: 0x854d0e, roughness: 0.6 });
+      const box = new THREE.Mesh(boxGeo, boxMat);
+      box.position.y = 0.4;
+      box.castShadow = true;
+      chestGroup.add(box);
+      chestGroup.position.set(cp.x, getTerrainHeight(cp.x, cp.z), cp.z);
+      scene.add(chestGroup);
+      chests.push({ mesh: chestGroup, opened: false, reward: cp.reward });
+    });
+
+    // --- Slimes ---
+    const enemies: { mesh: THREE.Group; velocity: THREE.Vector3; patrolTimer: number }[] = [];
+    for (let i = 0; i < 5; i++) {
+      const slimeGroup = new THREE.Group();
+      const slimeGeo = new THREE.SphereGeometry(0.7, 16, 16);
+      slimeGeo.scale(1, 0.7, 1);
+      const slimeMat = new THREE.MeshStandardMaterial({
+        color: 0x10b981,
+        roughness: 0.2,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const slime = new THREE.Mesh(slimeGeo, slimeMat);
+      slime.position.y = 0.5;
+      slime.castShadow = true;
+      slimeGroup.add(slime);
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 15 + Math.random() * 30;
+      const ex = Math.cos(angle) * dist;
+      const ez = Math.sin(angle) * dist;
+      slimeGroup.position.set(ex, getTerrainHeight(ex, ez), ez);
+      scene.add(slimeGroup);
+      enemies.push({
+        mesh: slimeGroup,
+        velocity: new THREE.Vector3((Math.random() - 0.5) * 0.05, 0, (Math.random() - 0.5) * 0.05),
+        patrolTimer: Math.random() * 100
+      });
+    }
+
+    const playerVelocity = new THREE.Vector3(0, 0, 0);
+    let playerAngleY = 0;
+    let playerAngleX = 0;
+    const gravity = 0.015;
+    const moveSpeed = 0.12;
+
+    gameRef.current = {
+      renderer,
+      scene,
+      camera,
+      player,
+      playerVelocity,
+      playerAngleY,
+      playerAngleX,
+      crystals,
+      enemies,
+      chests,
+      swordMesh: swordGroup,
+      attackAnimTimer: 0,
+    };
+
+    // Keyboard handlers
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const k = inputRef.current.keys;
+      if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') k.w = true;
+      if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') k.a = true;
+      if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') k.s = true;
+      if (e.key === 'd' || e.key === 'D' || e.key === 'ArrowRight') k.d = true;
+      if (e.key === ' ' || e.key === 'Spacebar') {
+        const floorY = getTerrainHeight(player.position.x, player.position.z);
+        if (!k.space && player.position.y <= floorY + 0.05) {
+          playerVelocity.y = 0.28;
+          soundManager.playJump();
+        }
+        k.space = true;
+      }
+      if (e.key === 'j' || e.key === 'J' || e.key === 'f' || e.key === 'F') {
+        if (!k.j) handleAttack();
+        k.j = true;
+      }
+      if (e.key === 'e' || e.key === 'E') {
+        if (!k.e) handleInteract();
+        k.e = true;
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      const k = inputRef.current.keys;
+      if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') k.w = false;
+      if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') k.a = false;
+      if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') k.s = false;
+      if (e.key === 'd' || e.key === 'D' || e.key === 'ArrowRight') k.d = false;
+      if (e.key === ' ' || e.key === 'Spacebar') k.space = false;
+      if (e.key === 'j' || e.key === 'J' || e.key === 'f' || e.key === 'F') k.j = false;
+      if (e.key === 'e' || e.key === 'E') k.e = false;
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+
+    // Animation Loop
+    let frameId = 0;
+    const clock = new THREE.Clock();
+
+    const animate = () => {
+      frameId = requestAnimationFrame(animate);
+
+      const inp = inputRef.current;
+      let dx = inp.moveX;
+      let dz = inp.moveY;
+      const k = inp.keys;
+
+      if (k.w) dz -= 1;
+      if (k.s) dz += 1;
+      if (k.a) dx -= 1;
+      if (k.d) dx += 1;
+
+      playerAngleY -= inp.lookDeltaX * 0.004;
+      playerAngleX -= inp.lookDeltaY * 0.004;
+      playerAngleX = Math.max(-Math.PI / 2.5, Math.min(Math.PI / 2.5, playerAngleX));
+
+      inp.lookDeltaX = 0;
+      inp.lookDeltaY = 0;
+
+      const len = Math.sqrt(dx * dx + dz * dz);
+      if (len > 0) {
+        const moveDir = new THREE.Vector3(dx, 0, dz).normalize();
+        moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), playerAngleY);
+        player.position.addScaledVector(moveDir, moveSpeed);
+      }
+
+      const floorY = getTerrainHeight(player.position.x, player.position.z);
+
+      playerVelocity.y -= gravity;
+      player.position.y += playerVelocity.y;
+
+      if (player.position.y <= floorY) {
+        player.position.y = floorY;
+        playerVelocity.y = 0;
+      }
+
+      camera.position.copy(player.position).add(new THREE.Vector3(0, 1.6, 0));
+      camera.rotation.order = 'YXZ';
+      camera.rotation.y = playerAngleY;
+      camera.rotation.x = playerAngleX;
+
+      if (gameRef.current.attackAnimTimer && gameRef.current.attackAnimTimer > 0) {
+        gameRef.current.attackAnimTimer--;
+        swordGroup.rotation.z = Math.sin(gameRef.current.attackAnimTimer * 0.6) * 1.2;
+      } else {
+        swordGroup.rotation.z = 0;
+      }
+
+      const elapsedTime = clock.getElapsedTime();
+      crystals.forEach((c) => {
+        if (!c.collected) {
+          c.mesh.rotation.y += 0.02;
+          const baseY = getTerrainHeight(c.mesh.position.x, c.mesh.position.z);
+          c.mesh.position.y = baseY + 0.6 + Math.sin(elapsedTime * 3 + c.id) * 0.2;
+          if (player.position.distanceTo(c.mesh.position) < 1.8) {
+            c.collected = true;
+            c.mesh.visible = false;
+            soundManager.playInteract();
+            setScore((s) => s + 10);
+            setQuestText('Crystal collected! +10 pts');
+            setTimeout(() => setQuestText('Explore the greenland & collect crystals!'), 2000);
+          }
+        }
+      });
+
+      enemies.forEach((en) => {
+        en.patrolTimer++;
+        if (en.patrolTimer > 150) {
+          en.velocity.set((Math.random() - 0.5) * 0.04, 0, (Math.random() - 0.5) * 0.04);
+          en.patrolTimer = 0;
+        }
+        en.mesh.position.add(en.velocity);
+        en.mesh.position.y = getTerrainHeight(en.mesh.position.x, en.mesh.position.z);
+      });
+
+      let nearInteractable = false;
+      chests.forEach((chest) => {
+        if (!chest.opened && player.position.distanceTo(chest.mesh.position) < 3.5) {
+          nearInteractable = true;
+        }
+      });
+      setInteractionPrompt(nearInteractable ? 'Press [E] or Tap Interact' : null);
+
+      renderer.render(scene, camera);
+    };
+
+    animate();
+
+    const handleResize = () => {
+      if (!container || !renderer || !camera) return;
+      camera.aspect = container.clientWidth / container.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(container.clientWidth, container.clientHeight);
+    };
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('resize', handleResize);
+      cancelAnimationFrame(frameId);
+      renderer.dispose();
+      if (container) container.replaceChildren();
+    };
+  }, [gameState]);
+
+  // Touch handlers attached to container, ignoring touches that originate on UI buttons or joystick
+  const activeTouchesRef = useRef<Map<number, { type: 'move' | 'look'; startX: number; startY: number; lastX: number; lastY: number }>>(new Map());
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    // If touch is on action buttons or top HUD, let those elements handle it natively without container interception
+    const target = e.target as HTMLElement;
+    if (target.closest('button') || target.closest('.pointer-events-auto')) {
+      return;
+    }
+
+    e.preventDefault();
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+
+      let isInsideJoystick = false;
+      if (joystickAreaRef.current) {
+        const rect = joystickAreaRef.current.getBoundingClientRect();
+        const pad = 35;
+        if (
+          touch.clientX >= rect.left - pad &&
+          touch.clientX <= rect.right + pad &&
+          touch.clientY >= rect.top - pad &&
+          touch.clientY <= rect.bottom + pad
+        ) {
+          isInsideJoystick = true;
+        }
+      }
+
+      const type = (isInsideJoystick && !Array.from(activeTouchesRef.current.values()).some(t => t.type === 'move')) ? 'move' : 'look';
+
+      activeTouchesRef.current.set(touch.identifier, {
+        type,
+        startX: type === 'move' && joystickAreaRef.current ? joystickAreaRef.current.getBoundingClientRect().left + joystickAreaRef.current.offsetWidth / 2 : touch.clientX,
+        startY: type === 'move' && joystickAreaRef.current ? joystickAreaRef.current.getBoundingClientRect().top + joystickAreaRef.current.offsetHeight / 2 : touch.clientY,
+        lastX: touch.clientX,
+        lastY: touch.clientY
+      });
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      const tData = activeTouchesRef.current.get(touch.identifier);
+      if (!tData) continue;
+
+      e.preventDefault();
+      const dx = touch.clientX - tData.lastX;
+      const dy = touch.clientY - tData.lastY;
+
+      if (tData.type === 'move') {
+        const totalDx = touch.clientX - tData.startX;
+        const totalDy = touch.clientY - tData.startY;
+        const dist = Math.sqrt(totalDx * totalDx + totalDy * totalDy);
+        const maxDist = 45;
+        const clampedX = dist > maxDist ? (totalDx / dist) * maxDist : totalDx;
+        const clampedY = dist > maxDist ? (totalDy / dist) * maxDist : totalDy;
+
+        inputRef.current.moveX = clampedX / maxDist;
+        inputRef.current.moveY = clampedY / maxDist;
+
+        const thumb = document.getElementById('move-joystick-thumb');
+        if (thumb) {
+          thumb.style.transform = `translate(${clampedX}px, ${clampedY}px)`;
+        }
+      } else {
+        inputRef.current.lookDeltaX = dx;
+        inputRef.current.lookDeltaY = dy;
+      }
+
+      tData.lastX = touch.clientX;
+      tData.lastY = touch.clientY;
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      const tData = activeTouchesRef.current.get(touch.identifier);
+      if (tData) {
+        if (tData.type === 'move') {
+          inputRef.current.moveX = 0;
+          inputRef.current.moveY = 0;
+          const thumb = document.getElementById('move-joystick-thumb');
+          if (thumb) {
+            thumb.style.transform = 'translate(0px, 0px)';
+          }
+        }
+        activeTouchesRef.current.delete(touch.identifier);
+      }
+    }
+  };
+
+  const mouseLookRef = useRef<{ active: boolean; lastX: number; lastY: number }>({ active: false, lastX: 0, lastY: 0 });
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('button')) return;
+    mouseLookRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!mouseLookRef.current.active || e.buttons !== 1) return;
+    const dx = e.clientX - mouseLookRef.current.lastX;
+    const dy = e.clientY - mouseLookRef.current.lastY;
+    inputRef.current.lookDeltaX = dx;
+    inputRef.current.lookDeltaY = dy;
+    mouseLookRef.current.lastX = e.clientX;
+    mouseLookRef.current.lastY = e.clientY;
+  };
+
+  const handleMouseUp = () => {
+    mouseLookRef.current.active = false;
+  };
+
+  return (
+    <div className="relative w-full h-screen overflow-hidden bg-zinc-950 font-sans select-none touch-none">
+      <div 
+        ref={containerRef} 
+        className="absolute inset-0 w-full h-full cursor-crosshair touch-none"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+      />
+
+      {/* Crosshair */}
+      {gameState === 'playing' && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-30">
+          <div className="w-2 h-2 rounded-full bg-white/70 border border-black/50 shadow" />
+        </div>
+      )}
+
+      {/* --- TITLE SCREEN --- */}
+      {gameState === 'title' && (
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-gradient-to-b from-emerald-950/95 via-zinc-900/98 to-zinc-950 p-6 text-white">
+          <div className="max-w-md w-full text-center space-y-6">
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">
+              <Sparkles className="w-4 h-4" /> Multi-Touch Independent Action Buttons
+            </div>
+            
+            <h1 className="text-4xl font-extrabold tracking-tight text-emerald-400">
+              Greenland 1st Person
+            </h1>
+
+            <p className="text-zinc-300 text-sm leading-relaxed">
+              Move with joystick, look around, and tap attack, jump, or interact simultaneously!
+            </p>
+
+            <button
+              onClick={() => setGameState('playing')}
+              className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 text-zinc-950 font-bold text-lg shadow-xl shadow-emerald-500/25 transition-transform active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+            >
+              <Play className="w-5 h-5 fill-current" /> Start Game
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* --- MOBILE HUD & CONTROLS --- */}
+      {gameState === 'playing' && (
+        <>
+          {/* Top Status Bar */}
+          <div className="absolute top-3 left-3 right-3 flex items-center justify-between z-40 pointer-events-none">
+            <div className="flex items-center gap-2 pointer-events-auto">
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900/80 border border-zinc-700/60 text-white text-xs shadow">
+                <Award className="w-4 h-4 text-amber-400" />
+                <span className="font-black text-amber-300 tabular-nums">{score}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900/80 border border-zinc-700/60 text-white text-xs shadow">
+                <Heart className="w-4 h-4 text-red-500 fill-current" />
+                <span className="font-bold">{health}%</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 pointer-events-auto">
+              <button
+                onClick={() => setMuted(!muted)}
+                className="p-2 rounded-xl bg-zinc-900/80 border border-zinc-700/60 text-zinc-300 shadow cursor-pointer"
+              >
+                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              <button
+                onClick={() => setGameState('title')}
+                className="p-2 rounded-xl bg-zinc-900/80 border border-zinc-700/60 text-zinc-300 shadow cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Quest / Prompt Banner */}
+          <div className="absolute top-16 left-1/2 transform -translate-x-1/2 z-40 pointer-events-none text-center px-4 w-full">
+            <div className="inline-block px-3 py-1 rounded-full bg-zinc-900/85 border border-zinc-700 text-emerald-300 text-xs font-medium shadow">
+              {questText}
+            </div>
+            {interactionPrompt && (
+              <div className="mt-1 animate-bounce inline-block px-3 py-1 rounded-lg bg-amber-500 border border-amber-300 text-zinc-950 font-bold text-xs shadow">
+                {interactionPrompt}
+              </div>
+            )}
+          </div>
+
+          {/* --- BOTTOM CONTROLS --- */}
+          {/* Bottom Left: Move Joystick UI & Bounding Ref */}
+          <div 
+            ref={joystickAreaRef}
+            className="absolute bottom-6 left-6 z-40 flex items-center justify-center w-28 h-28 rounded-full bg-zinc-900/30 border border-zinc-700/40 pointer-events-none"
+          >
+            <div className="relative w-full h-full rounded-full flex items-center justify-center">
+              <div
+                id="move-joystick-thumb"
+                className="w-12 h-12 rounded-full bg-emerald-500/80 border border-emerald-300 shadow pointer-events-none transform transition-transform"
+                style={{ transform: 'translate(0px, 0px)' }}
+              />
+            </div>
+          </div>
+
+          {/* Bottom Right: Action Buttons (with pointer-events-auto and touchStart bypass) */}
+          <div className="absolute bottom-6 right-6 z-40 flex flex-col gap-2 items-center pointer-events-auto">
+            {/* Interact Button */}
+            <button
+              onTouchStart={(e) => { e.stopPropagation(); handleInteract(); }}
+              onClick={handleInteract}
+              className="w-12 h-12 rounded-full bg-amber-600 border border-amber-300 text-white flex items-center justify-center shadow active:scale-95 cursor-pointer touch-manipulation"
+              title="Interact"
+            >
+              <Zap className="w-5 h-5" />
+            </button>
+
+            {/* Jump Button */}
+            <button
+              onTouchStart={(e) => { e.stopPropagation(); handleJump(); }}
+              onClick={handleJump}
+              className="w-12 h-12 rounded-full bg-teal-600 border border-teal-300 text-white flex items-center justify-center shadow active:scale-95 cursor-pointer touch-manipulation"
+              title="Jump"
+            >
+              <ChevronUp className="w-6 h-6" />
+            </button>
+
+            {/* Attack Button */}
+            <button
+              onTouchStart={(e) => { e.stopPropagation(); handleAttack(); }}
+              onClick={handleAttack}
+              className="w-16 h-16 rounded-full bg-red-600 border border-red-300 text-white flex items-center justify-center shadow active:scale-95 cursor-pointer touch-manipulation"
+              title="Attack"
+            >
+              <Sword className="w-7 h-7" />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

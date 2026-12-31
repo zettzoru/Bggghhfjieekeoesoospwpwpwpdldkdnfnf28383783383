@@ -1,0 +1,6 @@
+{
+  "name": "Greenland 3D Adventure",
+  "description": "An immersive 3D flat greenland game with PBR materials, virtual joystick, jump, attack, and interact buttons.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
