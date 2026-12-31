@@ -369,14 +369,30 @@ export default function App() {
     }
 
     const doors: { pivot: THREE.Group; opened: boolean; position: THREE.Vector3 }[] = [];
+    const houseCollisionData: { x: number; z: number; rotation: number; width: number; depth: number; thickness: number; doorWidth: number; hasDoor: boolean }[] = [];
     const createHouse = (x: number, z: number, rotation: number, scale = 1, style = 0) => {
       const house = new THREE.Group();
       const width = 5.2 * scale, depth = 4.4 * scale, wallHeight = 3.2 * scale;
-      const walls = new THREE.Mesh(new THREE.BoxGeometry(width, wallHeight, depth), plasterMat);
-      walls.position.y = wallHeight / 2;
-      walls.castShadow = true; walls.receiveShadow = true; house.add(walls);
+      const wallThickness = 0.28 * scale;
+      const doorWidth = 1.25 * scale;
+      const addWall = (w: number, h: number, d: number, px: number, py: number, pz: number) => {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), plasterMat);
+        wall.position.set(px, py, pz);
+        wall.castShadow = true; wall.receiveShadow = true; house.add(wall);
+      };
+      // Four independent wall sections leave a real doorway opening in the front.
+      addWall(wallThickness, wallHeight, depth, -width / 2 + wallThickness / 2, wallHeight / 2, 0);
+      addWall(wallThickness, wallHeight, depth, width / 2 - wallThickness / 2, wallHeight / 2, 0);
+      addWall(width, wallHeight, wallThickness, 0, wallHeight / 2, -depth / 2 + wallThickness / 2);
+      const frontSegment = (width - doorWidth) / 2;
+      addWall(frontSegment, wallHeight, wallThickness, -(doorWidth / 2 + frontSegment / 2), wallHeight / 2, depth / 2 - wallThickness / 2);
+      addWall(frontSegment, wallHeight, wallThickness, doorWidth / 2 + frontSegment / 2, wallHeight / 2, depth / 2 - wallThickness / 2);
+      // A simple interior floor makes the room read as a usable space.
+      const floor = new THREE.Mesh(new THREE.BoxGeometry(width - wallThickness, 0.12 * scale, depth - wallThickness), new THREE.MeshStandardMaterial({ color: 0x80684f, roughness: 0.95 }));
+      floor.position.y = 0.04 * scale; floor.receiveShadow = true; house.add(floor);
+      houseCollisionData.push({ x, z, rotation, width, depth, thickness: wallThickness, doorWidth, hasDoor: style === 0 });
 
-      // Timber framing gives the plaster walls a readable medieval half-timbered style.
+      // Timber framing on the front facade.
       for (const side of [-1, 1]) {
         const beam = new THREE.Mesh(new THREE.BoxGeometry(0.16 * scale, wallHeight + 0.08, 0.18 * scale), timberMat);
         beam.position.set(side * width * 0.38, wallHeight / 2, depth / 2 + 0.04);
@@ -417,10 +433,12 @@ export default function App() {
       doorPivot.add(door);
       house.add(doorPivot);
       if (style === 0) {
-        const worldDoorPosition = new THREE.Vector3(-0.475 * scale, 0.9 * scale, depth / 2 + 0.1);
+        const worldDoorPosition = new THREE.Vector3(0, 0.9 * scale, depth / 2 + 0.1);
         worldDoorPosition.applyAxisAngle(new THREE.Vector3(0, 1, 0), rotation);
         worldDoorPosition.add(new THREE.Vector3(x, getTerrainHeight(x, z), z));
-        doors.push({ pivot: doorPivot, opened: false, position: worldDoorPosition });
+        // Keep the NPC cottage entrance open so the character is visible and reachable.
+        doorPivot.rotation.y = -Math.PI * 0.48;
+        doors.push({ pivot: doorPivot, opened: true, position: worldDoorPosition });
       }
       const windowMat = new THREE.MeshStandardMaterial({ color: 0x6b9ba0, emissive: 0x18383b, roughness: 0.35 });
       for (const wx of [-1, 1]) {
@@ -468,9 +486,9 @@ export default function App() {
         if ((object as THREE.Bone).isBone) npcRestPose.push({ bone: object as THREE.Bone, quaternion: object.quaternion.clone() });
       });
       npcHome.add(npcModel!);
-      // Place her just inside the first cottage, facing its doorway.
-      npcModel!.position.set(0, npcModel!.position.y, -0.15);
-      npcHome.rotation.y = Math.PI;
+      // Place her in the centre of the room, clear of the doorway.
+      npcModel!.position.set(0, npcModel!.position.y, -0.35);
+      npcHome.rotation.y = 0;
     }, undefined, (error) => console.error('Could not load Ghost_Lady.gltf', error));
 
 
@@ -771,7 +789,23 @@ export default function App() {
       if (len > 0) {
         const moveDir = new THREE.Vector3(dx, 0, dz).normalize();
         moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), playerAngleY);
-        player.position.addScaledVector(moveDir, moveSpeed);
+        const nextX = player.position.x + moveDir.x * moveSpeed;
+        const nextZ = player.position.z + moveDir.z * moveSpeed;
+        const collidesAt = (worldX: number, worldZ: number) => houseCollisionData.some((h) => {
+          const dx = worldX - h.x, dz = worldZ - h.z;
+          const c = Math.cos(h.rotation), sn = Math.sin(h.rotation);
+          const lx = dx * c - dz * sn, lz = dx * sn + dz * c;
+          const radius = 0.34;
+          const sideHit = Math.abs(Math.abs(lx) - h.width / 2) < h.thickness / 2 + radius && Math.abs(lz) < h.depth / 2 + radius;
+          const backHit = Math.abs(lz + h.depth / 2) < h.thickness / 2 + radius && Math.abs(lx) < h.width / 2 + radius;
+          const frontBand = Math.abs(lz - h.depth / 2) < h.thickness / 2 + radius;
+          const inDoorOpening = Math.abs(lx) < h.doorWidth / 2 - radius * 0.35;
+          const frontHit = frontBand && Math.abs(lx) < h.width / 2 + radius && (!inDoorOpening || !h.hasDoor);
+          return sideHit || backHit || frontHit;
+        });
+        // Resolve each axis independently so the player can slide along walls.
+        if (!collidesAt(nextX, player.position.z)) player.position.x = nextX;
+        if (!collidesAt(player.position.x, nextZ)) player.position.z = nextZ;
       }
 
       const floorY = getTerrainHeight(player.position.x, player.position.z);
@@ -887,7 +921,12 @@ export default function App() {
           bone.quaternion.copy(quaternion);
           if (name.includes('spine') || name.includes('chest')) bone.rotation.z += Math.sin(t * 1.15) * 0.018;
           if (name.includes('head') || name.includes('neck')) bone.rotation.y += Math.sin(t * 0.55) * 0.07;
-          if (name.includes('upperarm') || name.includes('arm')) bone.rotation.z += Math.sin(t * 0.8) * 0.025;
+          // Lower upper arms from the imported T-pose into a relaxed resting pose.
+          if (name.includes('upperarm') || name.includes('upper_arm') || name.includes('leftarm') || name.includes('rightarm')) {
+            const isLeft = name.includes('left') || (!name.includes('right') && bone.position.x > 0);
+            bone.rotation.z += (isLeft ? -0.62 : 0.62) + Math.sin(t * 0.8) * 0.018;
+          }
+          if (name.includes('lowerarm') || name.includes('forearm')) bone.rotation.z += Math.sin(t * 0.7) * 0.012;
         });
         npcHome.position.y = getTerrainHeight(-12, -37) + Math.sin(t * 1.7) * 0.012;
       }
