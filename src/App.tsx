@@ -141,6 +141,7 @@ function getTerrainHeight(vx: number, vz: number): number {
 export default function App() {
   const containerRef = useRef<HTMLDivElement>(null);
   const joystickAreaRef = useRef<HTMLDivElement>(null);
+  const minimapRef = useRef<HTMLCanvasElement>(null);
   const [gameState, setGameState] = useState<'title' | 'playing'>('title');
   const [score, setScore] = useState(0);
   const [health, setHealth] = useState(100);
@@ -685,7 +686,7 @@ export default function App() {
     let playerAngleY = 0;
     let playerAngleX = 0;
     const gravity = 0.015;
-    const moveSpeed = 0.12;
+    const moveSpeed = 0.21; // Faster, responsive traversal (was 0.12 per frame).
 
     gameRef.current = {
       renderer,
@@ -748,6 +749,7 @@ export default function App() {
     const animate = () => {
       frameId = requestAnimationFrame(animate);
 
+      const elapsedTime = clock.getElapsedTime();
       const inp = inputRef.current;
       let dx = inp.moveX;
       let dz = inp.moveY;
@@ -782,7 +784,9 @@ export default function App() {
         playerVelocity.y = 0;
       }
 
-      camera.position.copy(player.position).add(new THREE.Vector3(0, 1.6, 0));
+      const isMoving = len > 0.08;
+      const walkBob = isMoving ? Math.sin(elapsedTime * 11) * 0.035 : 0;
+      camera.position.copy(player.position).add(new THREE.Vector3(0, 1.6 + walkBob, 0));
       camera.rotation.order = 'YXZ';
       camera.rotation.y = playerAngleY;
       camera.rotation.x = playerAngleX;
@@ -794,7 +798,6 @@ export default function App() {
         swordGroup.rotation.z = 0;
       }
 
-      const elapsedTime = clock.getElapsedTime();
       crystals.forEach((c) => {
         if (!c.collected) {
           c.mesh.rotation.y += 0.02;
@@ -833,6 +836,48 @@ export default function App() {
         if (!chest.opened && player.position.distanceTo(chest.mesh.position) < 3.5) nearInteractable = true;
       });
       setInteractionPrompt(nearInteractable ? promptText : null);
+
+      // Draw a lightweight fixed-world minimap; the player marker rotates with view direction.
+      const mapCanvas = minimapRef.current;
+      if (mapCanvas) {
+        const mapCtx = mapCanvas.getContext('2d');
+        if (mapCtx) {
+          const w = mapCanvas.width, h = mapCanvas.height;
+          const sx = (x: number) => w / 2 + x * 0.82;
+          const sy = (z: number) => h / 2 + z * 0.82;
+          mapCtx.clearRect(0, 0, w, h);
+          mapCtx.fillStyle = 'rgba(10, 18, 19, 0.88)';
+          mapCtx.fillRect(0, 0, w, h);
+          mapCtx.strokeStyle = 'rgba(174, 196, 166, 0.16)';
+          mapCtx.lineWidth = 1;
+          for (let grid = -80; grid <= 80; grid += 20) {
+            mapCtx.beginPath(); mapCtx.moveTo(sx(grid), 0); mapCtx.lineTo(sx(grid), h); mapCtx.stroke();
+            mapCtx.beginPath(); mapCtx.moveTo(0, sy(grid)); mapCtx.lineTo(w, sy(grid)); mapCtx.stroke();
+          }
+          // Main village road
+          mapCtx.beginPath();
+          [[0,3],[1.5,-9],[-3,-20],[-1,-31],[0,-42]].forEach(([x,z],i) => {
+            if (i === 0) mapCtx.moveTo(sx(x),sy(z)); else mapCtx.lineTo(sx(x),sy(z));
+          });
+          mapCtx.strokeStyle = '#b99a6a'; mapCtx.lineWidth = 4; mapCtx.lineCap = 'round'; mapCtx.stroke();
+          // Village buildings
+          mapCtx.fillStyle = '#d7b98b';
+          [[-12,-37],[12,-37],[-13,-52],[13,-52],[-4,-62],[5,-62]].forEach(([x,z]) => {
+            mapCtx.fillRect(sx(x)-3,sy(z)-3,6,6);
+          });
+          // Pond landmark
+          mapCtx.beginPath(); mapCtx.arc(sx(66),sy(-78),7.4,0,Math.PI*2);
+          mapCtx.fillStyle = '#3d9bb2'; mapCtx.fill();
+          mapCtx.strokeStyle = '#9ad9d9'; mapCtx.lineWidth = 1.5; mapCtx.stroke();
+          // Player arrow
+          const px = sx(player.position.x), py = sy(player.position.z);
+          mapCtx.save(); mapCtx.translate(px,py); mapCtx.rotate(-playerAngleY);
+          mapCtx.beginPath(); mapCtx.moveTo(0,-8); mapCtx.lineTo(5.5,6); mapCtx.lineTo(0,3.5); mapCtx.lineTo(-5.5,6); mapCtx.closePath();
+          mapCtx.fillStyle = '#67f0ad'; mapCtx.fill();
+          mapCtx.strokeStyle = '#eafff3'; mapCtx.lineWidth = 1.2; mapCtx.stroke();
+          mapCtx.restore();
+        }
+      }
 
       // Gentle idle: breathing sway plus small head/arm motion while preserving the rig's bind pose.
       if (npcModel) {
@@ -1056,6 +1101,16 @@ export default function App() {
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
+            </div>
+          </div>
+
+          {/* Minimap: fixed world overview with player heading, village road and pond */}
+          <div className="absolute top-14 right-3 z-40 pointer-events-none">
+            <div className="rounded-2xl overflow-hidden border border-emerald-300/50 shadow-xl bg-zinc-950/80 p-1">
+              <canvas ref={minimapRef} width={164} height={164} className="block w-28 h-28 sm:w-36 sm:h-36 rounded-xl" />
+              <div className="px-1 pt-1 flex items-center justify-between text-[9px] font-semibold tracking-wider text-emerald-200/90">
+                <span>WORLD MAP</span><span>▲ YOU</span>
+              </div>
             </div>
           </div>
 
