@@ -120,11 +120,13 @@ const soundManager = new SoundManager();
 
 // Terrain height function matching procedural plane geometry
 function getTerrainHeight(vx: number, vz: number): number {
+  // Keep the starting clearing and the medieval village building pad level.
+  const startClearing = Math.hypot(vx, vz) <= 15;
+  const villagePad = Math.hypot(vx, vz + 42) <= 31;
+  if (startClearing || villagePad) return 0;
+
   const dist = Math.sqrt(vx * vx + vz * vz);
-  if (dist > 15) {
-    return Math.sin(vx * 0.05) * Math.cos(vz * 0.05) * 2.5 + Math.sin(dist * 0.02) * 1.5;
-  }
-  return 0;
+  return Math.sin(vx * 0.05) * Math.cos(vz * 0.05) * 2.5 + Math.sin(dist * 0.02) * 1.5;
 }
 
 export default function App() {
@@ -134,7 +136,7 @@ export default function App() {
   const [score, setScore] = useState(0);
   const [health, setHealth] = useState(100);
   const [muted, setMuted] = useState(false);
-  const [questText, setQuestText] = useState('Explore the greenland & collect crystals!');
+  const [questText, setQuestText] = useState('Explore the realm & collect crystals!');
   const [interactionPrompt, setInteractionPrompt] = useState<string | null>(null);
 
   const inputRef = useRef({
@@ -175,7 +177,7 @@ export default function App() {
           enemy.mesh.position.addScaledVector(player.position.clone().sub(enemy.mesh.position).normalize(), -3);
           setScore((s) => s + 25);
           setQuestText('Slime defeated! (+25 pts)');
-          setTimeout(() => setQuestText('Explore the greenland & collect crystals!'), 2500);
+          setTimeout(() => setQuestText('Explore the realm & collect crystals!'), 2500);
         }
       });
     }
@@ -287,7 +289,7 @@ export default function App() {
     for (let i = 0; i < posAttribute.count; i++) {
       const vx = posAttribute.getX(i);
       const vy = posAttribute.getY(i);
-      const z = getTerrainHeight(vx, vy);
+      const z = getTerrainHeight(vx, -vy);
       posAttribute.setZ(i, z);
     }
     groundGeo.computeVertexNormals();
@@ -296,6 +298,113 @@ export default function App() {
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     scene.add(ground);
+
+    // --- Medieval Village: level building pad, curved road and landmarks ---
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9a8d78, roughness: 0.92 });
+    const darkStoneMat = new THREE.MeshStandardMaterial({ color: 0x514b43, roughness: 0.95 });
+    const timberMat = new THREE.MeshStandardMaterial({ color: 0x57351f, roughness: 0.88 });
+    const plasterMat = new THREE.MeshStandardMaterial({ color: 0xd8c49b, roughness: 0.95 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x873f32, roughness: 0.9 });
+    const roadMat = new THREE.MeshStandardMaterial({ color: 0x8a7658, roughness: 1 });
+
+    // A continuous, gently winding dirt road connects the starting clearing to town.
+    const roadPoints = [
+      new THREE.Vector3(0, 0, 3),
+      new THREE.Vector3(1.5, 0, -9),
+      new THREE.Vector3(-3, 0, -20),
+      new THREE.Vector3(-1, 0, -31),
+      new THREE.Vector3(0, 0, -42)
+    ];
+    const roadCurve = new THREE.CatmullRomCurve3(roadPoints);
+    const roadSamples = roadCurve.getPoints(34);
+    for (let i = 0; i < roadSamples.length - 1; i++) {
+      const a = roadSamples[i], b = roadSamples[i + 1];
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const length = Math.hypot(dx, dz);
+      const segment = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.12, length + 0.25), roadMat);
+      segment.position.set((a.x + b.x) / 2, getTerrainHeight((a.x + b.x) / 2, (a.z + b.z) / 2) + 0.08, (a.z + b.z) / 2);
+      segment.rotation.y = Math.atan2(dx, dz);
+      segment.receiveShadow = true;
+      scene.add(segment);
+    }
+
+    const createHouse = (x: number, z: number, rotation: number, scale = 1) => {
+      const house = new THREE.Group();
+      const width = 5.2 * scale, depth = 4.4 * scale, wallHeight = 3.2 * scale;
+      const walls = new THREE.Mesh(new THREE.BoxGeometry(width, wallHeight, depth), plasterMat);
+      walls.position.y = wallHeight / 2;
+      walls.castShadow = true; walls.receiveShadow = true; house.add(walls);
+
+      // Timber framing gives the plaster walls a readable medieval half-timbered style.
+      for (const side of [-1, 1]) {
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.16 * scale, wallHeight + 0.08, 0.18 * scale), timberMat);
+        beam.position.set(side * width * 0.38, wallHeight / 2, depth / 2 + 0.04);
+        house.add(beam);
+      }
+      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(width + 0.2, 0.18 * scale, 0.2 * scale), timberMat);
+      crossBeam.position.set(0, wallHeight * 0.68, depth / 2 + 0.05);
+      house.add(crossBeam);
+
+      const roofHalf = new THREE.Mesh(new THREE.BoxGeometry(width * 0.58, 0.22 * scale, depth + 1.1 * scale), roofMat);
+      roofHalf.position.set(-width * 0.25, wallHeight + 0.82 * scale, 0);
+      roofHalf.rotation.z = -0.58;
+      roofHalf.castShadow = true; house.add(roofHalf);
+      const roofOther = roofHalf.clone();
+      roofOther.position.x = width * 0.25;
+      roofOther.rotation.z = 0.58;
+      house.add(roofOther);
+
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.95 * scale, 1.8 * scale, 0.12), timberMat);
+      door.position.set(0, 0.9 * scale, depth / 2 + 0.08);
+      house.add(door);
+      const windowMat = new THREE.MeshStandardMaterial({ color: 0x6b9ba0, emissive: 0x18383b, roughness: 0.35 });
+      for (const wx of [-1, 1]) {
+        const window = new THREE.Mesh(new THREE.BoxGeometry(0.62 * scale, 0.78 * scale, 0.1), windowMat);
+        window.position.set(wx * 1.55 * scale, 1.9 * scale, depth / 2 + 0.09);
+        house.add(window);
+      }
+      house.position.set(x, getTerrainHeight(x, z), z);
+      house.rotation.y = rotation;
+      scene.add(house);
+    };
+
+    createHouse(-12, -37, 0, 1.05);
+    createHouse(12, -37, Math.PI, 1.08);
+    createHouse(-13, -52, 0.12, 0.9);
+    createHouse(13, -52, -0.12, 0.92);
+    createHouse(-4, -62, Math.PI / 2, 0.82);
+    createHouse(5, -62, -Math.PI / 2, 0.82);
+
+    // Village well in the central square.
+    const well = new THREE.Group();
+    const wellBase = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.5, 0.9, 12), stoneMat);
+    wellBase.position.y = 0.45; wellBase.castShadow = true; well.add(wellBase);
+    const wellWater = new THREE.Mesh(new THREE.CircleGeometry(1.12, 16), new THREE.MeshStandardMaterial({ color: 0x397f9a, roughness: 0.2, metalness: 0.15 }));
+    wellWater.rotation.x = -Math.PI / 2; wellWater.position.y = 0.92; well.add(wellWater);
+    const wellPostMat = new THREE.MeshStandardMaterial({ color: 0x4a2d1b });
+    for (const x of [-1.15, 1.15]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.3, 0.18), wellPostMat);
+      post.position.set(x, 1.55, 0); well.add(post);
+    }
+    const wellRoof = new THREE.Mesh(new THREE.ConeGeometry(1.8, 1.25, 4), roofMat);
+    wellRoof.position.y = 2.9; wellRoof.rotation.y = Math.PI / 4; well.add(wellRoof);
+    well.position.set(0, 0, -46); scene.add(well);
+
+    // Distant keep: a visual destination beyond the village, not a heavy detailed structure.
+    const castle = new THREE.Group();
+    const keep = new THREE.Mesh(new THREE.BoxGeometry(15, 10, 11), darkStoneMat);
+    keep.position.y = 5; keep.castShadow = true; castle.add(keep);
+    const towerPositions = [[-7, -5], [7, -5], [-7, 5], [7, 5]];
+    towerPositions.forEach(([tx, tz]) => {
+      const tower = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.35, 14, 8), stoneMat);
+      tower.position.set(tx, 7, tz); tower.castShadow = true; castle.add(tower);
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(2.55, 3.2, 8), roofMat);
+      cap.position.set(tx, 15.4, tz); castle.add(cap);
+    });
+    const gate = new THREE.Mesh(new THREE.BoxGeometry(3, 5, 0.35), timberMat);
+    gate.position.set(0, 2.5, 5.7); castle.add(gate);
+    castle.position.set(0, getTerrainHeight(0, -105), -105);
+    scene.add(castle);
 
     // --- Water Pond ---
     const waterGeo = new THREE.CircleGeometry(18, 32);
@@ -757,11 +866,11 @@ export default function App() {
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-gradient-to-b from-emerald-950/95 via-zinc-900/98 to-zinc-950 p-6 text-white">
           <div className="max-w-md w-full text-center space-y-6">
             <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">
-              <Sparkles className="w-4 h-4" /> Multi-Touch Independent Action Buttons
+              <Sparkles className="w-4 h-4" /> THE FORGOTTEN REALM • OPEN WORLD
             </div>
             
             <h1 className="text-4xl font-extrabold tracking-tight text-emerald-400">
-              Greenland 1st Person
+              The Forgotten Realm
             </h1>
 
             <p className="text-zinc-300 text-sm leading-relaxed">
