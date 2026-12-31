@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { 
   Gamepad2, Shield, Sword, Zap, Volume2, VolumeX, Play, RotateCcw, 
   HelpCircle, Award, Compass, Heart, Sparkles, ChevronUp 
@@ -166,6 +167,7 @@ export default function App() {
     crystals?: { mesh: THREE.Group; id: number; collected: boolean }[];
     enemies?: { mesh: THREE.Group; velocity: THREE.Vector3; patrolTimer: number }[];
     chests?: { mesh: THREE.Group; opened: boolean; reward: string }[];
+    doors?: { pivot: THREE.Group; opened: boolean; position: THREE.Vector3 }[];
     swordMesh?: THREE.Group;
     attackAnimTimer?: number;
   }>({});
@@ -205,19 +207,31 @@ export default function App() {
 
   const handleInteract = () => {
     soundManager.playInteract();
-    const chests = gameRef.current.chests || [];
     const player = gameRef.current.player;
-    if (player) {
-      chests.forEach((chest) => {
-        if (!chest.opened && player.position.distanceTo(chest.mesh.position) < 3.5) {
-          chest.opened = true;
-          chest.mesh.rotation.y += 0.8;
-          setScore((s) => s + 50);
-          setQuestText(`Opened Chest! Found ${chest.reward}`);
-          setTimeout(() => setQuestText('Explore the greenland & collect crystals!'), 3000);
-        }
-      });
+    if (!player) return;
+    const doors = gameRef.current.doors || [];
+    let nearestDoor: typeof doors[number] | undefined;
+    let nearestDoorDistance = 3.4;
+    doors.forEach((door) => {
+      const distance = player.position.distanceTo(door.position);
+      if (distance < nearestDoorDistance) { nearestDoor = door; nearestDoorDistance = distance; }
+    });
+    if (nearestDoor) {
+      nearestDoor.opened = !nearestDoor.opened;
+      nearestDoor.pivot.rotation.y = nearestDoor.opened ? -Math.PI * 0.48 : 0;
+      setQuestText(nearestDoor.opened ? 'Door opened' : 'Door closed');
+      return;
     }
+    const chests = gameRef.current.chests || [];
+    chests.forEach((chest) => {
+      if (!chest.opened && player.position.distanceTo(chest.mesh.position) < 3.5) {
+        chest.opened = true;
+        chest.mesh.rotation.y += 0.8;
+        setScore((score) => score + 50);
+        setQuestText(`Opened Chest! Found ${chest.reward}`);
+        setTimeout(() => setQuestText('Explore the realm & collect crystals!'), 3000);
+      }
+    });
   };
 
   useEffect(() => {
@@ -353,6 +367,7 @@ export default function App() {
       scene.add(segment);
     }
 
+    const doors: { pivot: THREE.Group; opened: boolean; position: THREE.Vector3 }[] = [];
     const createHouse = (x: number, z: number, rotation: number, scale = 1, style = 0) => {
       const house = new THREE.Group();
       const width = 5.2 * scale, depth = 4.4 * scale, wallHeight = 3.2 * scale;
@@ -393,9 +408,19 @@ export default function App() {
       makeRoofPlane(true);
       makeRoofPlane(false);
 
+      const doorPivot = new THREE.Group();
+      doorPivot.position.set(-0.475 * scale, 0.9 * scale, depth / 2 + 0.1);
       const door = new THREE.Mesh(new THREE.BoxGeometry(0.95 * scale, 1.8 * scale, 0.12), timberMat);
-      door.position.set(0, 0.9 * scale, depth / 2 + 0.08);
-      house.add(door);
+      door.position.set(0.475 * scale, 0, 0);
+      door.castShadow = true;
+      doorPivot.add(door);
+      house.add(doorPivot);
+      if (style === 0) {
+        const worldDoorPosition = new THREE.Vector3(-0.475 * scale, 0.9 * scale, depth / 2 + 0.1);
+        worldDoorPosition.applyAxisAngle(new THREE.Vector3(0, 1, 0), rotation);
+        worldDoorPosition.add(new THREE.Vector3(x, getTerrainHeight(x, z), z));
+        doors.push({ pivot: doorPivot, opened: false, position: worldDoorPosition });
+      }
       const windowMat = new THREE.MeshStandardMaterial({ color: 0x6b9ba0, emissive: 0x18383b, roughness: 0.35 });
       for (const wx of [-1, 1]) {
         const window = new THREE.Mesh(new THREE.BoxGeometry(0.62 * scale, 0.78 * scale, 0.1), windowMat);
@@ -413,6 +438,40 @@ export default function App() {
     createHouse(13, -52, -0.12, 0.92, 3);
     createHouse(-4, -62, Math.PI / 2, 0.82, 1);
     createHouse(5, -62, -Math.PI / 2, 0.82, 2);
+    
+    // Ghost Lady NPC: load the existing fully-rigged GLTF and add a lightweight procedural idle animation.
+    const npcHome = new THREE.Group();
+    npcHome.position.set(-12, getTerrainHeight(-12, -37), -37);
+    scene.add(npcHome);
+    const npcLoader = new GLTFLoader();
+    let npcModel: THREE.Object3D | null = null;
+    const npcRestPose: { bone: THREE.Bone; quaternion: THREE.Quaternion }[] = [];
+    npcLoader.load('/Ghost_Lady.gltf', (gltf) => {
+      npcModel = gltf.scene;
+      npcModel.scale.setScalar(1);
+      const bounds = new THREE.Box3().setFromObject(npcModel!);
+      const size = bounds.getSize(new THREE.Vector3());
+      const targetHeight = 1.72;
+      if (size.y > 0) npcModel!.scale.setScalar(targetHeight / size.y);
+      const scaledBounds = new THREE.Box3().setFromObject(npcModel!);
+      npcModel!.position.y -= scaledBounds.min.y;
+      npcModel!.traverse((object) => {
+        if ((object as THREE.Mesh).isMesh) {
+          const mesh = object as THREE.Mesh;
+          mesh.castShadow = true; mesh.receiveShadow = true;
+          if (mesh.material) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            mats.forEach((mat) => { if ('roughness' in mat) (mat as THREE.MeshStandardMaterial).roughness = Math.max(0.58, (mat as THREE.MeshStandardMaterial).roughness ?? 0.8); });
+          }
+        }
+        if ((object as THREE.Bone).isBone) npcRestPose.push({ bone: object as THREE.Bone, quaternion: object.quaternion.clone() });
+      });
+      npcHome.add(npcModel!);
+      // Place her just inside the first cottage, facing its doorway.
+      npcModel!.position.set(0, npcModel!.position.y, -0.15);
+      npcHome.rotation.y = Math.PI;
+    }, undefined, (error) => console.error('Could not load Ghost_Lady.gltf', error));
+
 
     // Village well in the central square.
     const well = new THREE.Group();
@@ -763,12 +822,30 @@ export default function App() {
       });
 
       let nearInteractable = false;
-      chests.forEach((chest) => {
-        if (!chest.opened && player.position.distanceTo(chest.mesh.position) < 3.5) {
+      let promptText = 'Press [E] or Tap Interact';
+      doors.forEach((door) => {
+        if (player.position.distanceTo(door.position) < 3.4) {
           nearInteractable = true;
+          promptText = door.opened ? 'Close Door • [E]' : 'Open Door • [E]';
         }
       });
-      setInteractionPrompt(nearInteractable ? 'Press [E] or Tap Interact' : null);
+      chests.forEach((chest) => {
+        if (!chest.opened && player.position.distanceTo(chest.mesh.position) < 3.5) nearInteractable = true;
+      });
+      setInteractionPrompt(nearInteractable ? promptText : null);
+
+      // Gentle idle: breathing sway plus small head/arm motion while preserving the rig's bind pose.
+      if (npcModel) {
+        const t = elapsedTime;
+        npcRestPose.forEach(({ bone, quaternion }) => {
+          const name = bone.name.toLowerCase();
+          bone.quaternion.copy(quaternion);
+          if (name.includes('spine') || name.includes('chest')) bone.rotation.z += Math.sin(t * 1.15) * 0.018;
+          if (name.includes('head') || name.includes('neck')) bone.rotation.y += Math.sin(t * 0.55) * 0.07;
+          if (name.includes('upperarm') || name.includes('arm')) bone.rotation.z += Math.sin(t * 0.8) * 0.025;
+        });
+        npcHome.position.y = getTerrainHeight(-12, -37) + Math.sin(t * 1.7) * 0.012;
+      }
 
       renderer.render(scene, camera);
     };
