@@ -272,18 +272,8 @@ export default function App() {
     dirLight.shadow.radius = 4;
     scene.add(dirLight);
 
-    // Lightweight fake volumetric sunbeams: transparent tapered shafts, mobile-friendly.
-    const sunBeamMat = new THREE.MeshBasicMaterial({
-      color: 0xffe8bd, transparent: true, opacity: 0.055,
-      depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
-    });
-    for (let i = 0; i < 3; i++) {
-      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.5 + i * 0.35, 4.2 + i * 0.8, 34, 8, 1, true), sunBeamMat);
-      beam.position.set(-24 + i * 12, 18, -34 - i * 5);
-      beam.rotation.z = 0.38;
-      beam.rotation.x = -0.18;
-      scene.add(beam);
-    }
+    // Volumetric mesh shafts removed: large transparent cones caused visible triangular overlays.
+    // Keep atmospheric depth subtle through scene fog and directional lighting instead.
 
     // --- Procedural PBR Textures & Materials ---
     const canvas = document.createElement('canvas');
